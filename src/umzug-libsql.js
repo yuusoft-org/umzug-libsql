@@ -1,6 +1,7 @@
 import { Umzug } from "umzug";
 import { createClient } from "@libsql/client";
 import fs from "fs";
+import path from "path";
 import readline from "readline";
 
 /**
@@ -21,7 +22,7 @@ const CREATE_MIGRATIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TAB
  * @returns {string}
  */
 const extractMigrationName = (filename) => {
-  return filename.split(".").slice(0, -1).join(".");
+  return filename.replace(/\.[^.]+$/, "") || filename;
 };
 
 /**
@@ -47,6 +48,7 @@ export class LibSqlStorage {
   }
 
   async logMigration({ name }) {
+    await this._createMigrationsTable();
     await this.db.execute({
       sql: `INSERT INTO ${MIGRATIONS_TABLE_NAME} (name) VALUES (?)`,
       args: [name],
@@ -54,6 +56,7 @@ export class LibSqlStorage {
   }
 
   async unlogMigration({ name }) {
+    await this._createMigrationsTable();
     await this.db.execute({
       sql: `DELETE FROM ${MIGRATIONS_TABLE_NAME} WHERE name = ?`,
       args: [name],
@@ -61,16 +64,8 @@ export class LibSqlStorage {
   }
 
   async executed() {
-    let res;
-    try {
-      res = await this.db.execute(`SELECT name FROM ${MIGRATIONS_TABLE_NAME}`);
-    } catch (error) {
-      if (!error.message.endsWith(`no such table: ${MIGRATIONS_TABLE_NAME}`)) {
-        throw error;
-      }
-      await this._createMigrationsTable();
-      res = await this.db.execute(`SELECT name FROM ${MIGRATIONS_TABLE_NAME}`);
-    }
+    await this._createMigrationsTable();
+    const res = await this.db.execute(`SELECT name FROM ${MIGRATIONS_TABLE_NAME}`);
 
     /**
      * @type {string[]}
@@ -107,7 +102,7 @@ export const createLibSqlResolver = (db, { confirmBeforeDown = false } = {}) => 
           throw new Error("Path is required");
         }
         const sqlContent = fs.readFileSync(params.path, "utf-8");
-        await db.execute(sqlContent);
+        await db.executeMultiple(sqlContent);
       },
       down: async () => {
         if (!params.path) {
@@ -129,11 +124,9 @@ export const createLibSqlResolver = (db, { confirmBeforeDown = false } = {}) => 
             process.exit(1);
           }
         }
-        const sqlContent = fs.readFileSync(
-          params.path?.replace("/migrations/", "/migrations/down/"),
-          "utf-8"
-        );
-        await db.execute(sqlContent);
+        const downPath = path.join(path.dirname(params.path), "down", path.basename(params.path));
+        const sqlContent = fs.readFileSync(downPath, "utf-8");
+        await db.executeMultiple(sqlContent);
       },
     };
   };
